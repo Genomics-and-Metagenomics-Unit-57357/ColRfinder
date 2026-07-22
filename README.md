@@ -47,76 +47,14 @@ organisms or exclusion entries.
 
 ## Installation
 
-Pick **one** of the following. All three give you the exact same `ColRfinder`
-command shown above.
-
-### Option A: pip install (native, no Docker)
-
-Requires [AMRFinderPlus](https://github.com/ncbi/amr/wiki) and
-[BLAST+](https://www.ncbi.nlm.nih.gov/books/NBK569861/) already on `PATH`
-(e.g. `conda install -c bioconda ncbi-amrfinderplus blast`), and the
-AMRFinderPlus database downloaded once via `amrfinder_update`.
-
 ```bash
-git clone https://github.com/<your-org>/ColRfinder.git
-cd ColRfinder
-pip install .
-ColRfinder --help
-```
-
-### Option B: run from a repo checkout, no install
-
-Same PATH requirements as Option A, but skips `pip install` entirely:
-
-```bash
-git clone https://github.com/<your-org>/ColRfinder.git
+git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
 cd ColRfinder
 ./bin/ColRfinder --help
 # optionally put it on PATH:
 sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
 ```
 
-### Option C: Docker, but still typed as a plain command
-
-Use this if you don't want to install AMRFinderPlus/BLAST+ yourself --
-they ship inside the image. Build the image once, then install the small
-host-side launcher (`docker/ColRfinder`) on your `PATH`; it transparently
-turns your `ColRfinder ...` invocation into the equivalent `docker run`
-call, bind-mounting `--input_dir`, `--output_dir`, and `--is_db` for you.
-
-```bash
-git clone https://github.com/<your-org>/ColRfinder.git
-cd ColRfinder
-docker build -t colrfinder:latest .
-sudo ln -s "$(pwd)/docker/ColRfinder" /usr/local/bin/ColRfinder
-
-ColRfinder --list
-ColRfinder \
-    --organism Klebsiella_pneumoniae --amrfinder_organism Klebsiella \
-    --drug COLISTIN --assembly_type short \
-    --input_dir assemblies/ --output_dir results/
-```
-
-No `docker run` typing required after that -- `docker/ColRfinder` finds
-`--input_dir`/`--output_dir`/`--is_db` in your arguments, mounts them into
-the container, and runs it as your own user so output files aren't
-root-owned. It looks for an image called `colrfinder:latest` by default;
-override with `COLRFINDER_IMAGE` if you tagged it differently.
-
-If you'd rather call docker yourself instead of using the launcher, that
-still works (the container's `ENTRYPOINT` is `wrapper.sh`, which checks the
-AMRFinderPlus database is present before handing arguments to `ColRfinder`
-inside the container):
-
-```bash
-docker run --rm \
-    -v /path/to/assemblies:/data/input \
-    -v /path/to/results:/data/output \
-    colrfinder:latest \
-    --input_dir /data/input --output_dir /data/output \
-    --organism Klebsiella_pneumoniae --amrfinder_organism Klebsiella \
-    --drug COLISTIN --assembly_type short
-```
 
 ## Usage
 
@@ -156,25 +94,7 @@ drug-specific exclusion lists lives in [`colrfinder/data.py`](colrfinder/data.py
 To add a new drug's exclusion list, create a new `EXCLUSION_<DRUG>` dict
 following the same shape and register it in `EXCLUSION_REGISTRY`.
 
-## Repository layout
 
-```
-ColRfinder/
-├── colrfinder/
-│   ├── __init__.py
-│   ├── data.py       # embedded gene panels + exclusion lists
-│   ├── core.py        # pipeline steps, AMRFinderPlus/BLAST execution
-│   └── cli.py          # argument parsing / entry point (command: ColRfinder)
-├── bin/
-│   └── ColRfinder       # standalone bash launcher, no install required (Option B)
-├── docker/
-│   └── ColRfinder        # host-side launcher that wraps `docker run` (Option C)
-├── Dockerfile
-├── wrapper.sh              # Docker ENTRYPOINT (runs inside the container)
-├── pyproject.toml
-├── requirements.txt
-└── README.md
-```
 
 ## License
 
