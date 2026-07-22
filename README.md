@@ -52,15 +52,6 @@ git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
 cd ColRfinder
 chmod +x bin/ColRfinder
 ./bin/ColRfinder --help
-```
-
-To call it as `ColRfinder` from anywhere instead of `./bin/ColRfinder`,
-symlink it onto your `PATH`. If a broken or outdated symlink already exists
-at that location (e.g. from a previous attempt), remove it first:
-
-```bash
-ls -la /usr/local/bin/ColRfinder    # check what's there, if anything
-sudo rm -f /usr/local/bin/ColRfinder
 sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
 cd ~ && ColRfinder --help            # confirm it works from any directory
 ```
