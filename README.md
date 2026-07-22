@@ -47,14 +47,115 @@ organisms or exclusion entries.
 
 ## Installation
 
+Pick **one** of the following. All three give you the exact same `ColRfinder`
+command shown above.
+
+> **Note:** git does not always preserve the executable bit on scripts. After
+> cloning, run `chmod +x bin/ColRfinder docker/ColRfinder wrapper.sh` once
+> (each option below includes this step where it's needed) -- otherwise
+> you'll see `Permission denied` when trying to run the scripts directly.
+
+### Option A: pip install (native, no Docker)
+
+Requires [AMRFinderPlus](https://github.com/ncbi/amr/wiki) and
+[BLAST+](https://www.ncbi.nlm.nih.gov/books/NBK569861/) already on `PATH`
+(e.g. `conda install -c bioconda ncbi-amrfinderplus blast`), and the
+AMRFinderPlus database downloaded once via `amrfinder_update`.
+
 ```bash
 git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
 cd ColRfinder
-./bin/ColRfinder --help
-# optionally put it on PATH:
-sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
+pip install .
+ColRfinder --help
 ```
 
+`pip install .` puts a `ColRfinder` executable on your `PATH` automatically
+(typically in your Python environment's `bin/`, e.g. `~/miniconda3/bin` or
+`~/.local/bin`) -- no `chmod` or symlinking needed for this option.
+
+### Option B: run from a repo checkout, no install
+
+Same PATH requirements as Option A, but skips `pip install` entirely:
+
+```bash
+git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
+cd ColRfinder
+chmod +x bin/ColRfinder
+./bin/ColRfinder --help
+```
+
+To call it as `ColRfinder` from anywhere instead of `./bin/ColRfinder`,
+symlink it onto your `PATH`. If a broken or outdated symlink already exists
+at that location (e.g. from a previous attempt), remove it first:
+
+```bash
+ls -la /usr/local/bin/ColRfinder    # check what's there, if anything
+sudo rm -f /usr/local/bin/ColRfinder
+sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
+cd ~ && ColRfinder --help            # confirm it works from any directory
+```
+
+### Option C: Docker, but still typed as a plain command
+
+Use this if you don't want to install AMRFinderPlus/BLAST+ yourself --
+they ship inside the image. Build the image once, then install the small
+host-side launcher (`docker/ColRfinder`) on your `PATH`; it transparently
+turns your `ColRfinder ...` invocation into the equivalent `docker run`
+call, bind-mounting `--input_dir`, `--output_dir`, and `--is_db` for you.
+
+```bash
+git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
+cd ColRfinder
+docker build -t colrfinder:latest .
+chmod +x docker/ColRfinder
+
+ls -la /usr/local/bin/ColRfinder    # check what's there, if anything
+sudo rm -f /usr/local/bin/ColRfinder
+sudo ln -s "$(pwd)/docker/ColRfinder" /usr/local/bin/ColRfinder
+
+cd ~
+ColRfinder --list
+ColRfinder \
+    --organism Klebsiella_pneumoniae --amrfinder_organism Klebsiella \
+    --drug COLISTIN --assembly_type short \
+    --input_dir assemblies/ --output_dir results/
+```
+
+No `docker run` typing required after that -- `docker/ColRfinder` finds
+`--input_dir`/`--output_dir`/`--is_db` in your arguments, mounts them into
+the container, and runs it as your own user so output files aren't
+root-owned. It looks for an image called `colrfinder:latest` by default;
+override with `COLRFINDER_IMAGE` if you tagged it differently.
+
+If you'd rather call docker yourself instead of using the launcher, that
+still works (the container's `ENTRYPOINT` is `wrapper.sh`, which checks the
+AMRFinderPlus database is present before handing arguments to `ColRfinder`
+inside the container):
+
+```bash
+docker run --rm \
+    -v /path/to/assemblies:/data/input \
+    -v /path/to/results:/data/output \
+    colrfinder:latest \
+    --input_dir /data/input --output_dir /data/output \
+    --organism Klebsiella_pneumoniae --amrfinder_organism Klebsiella \
+    --drug COLISTIN --assembly_type short
+```
+
+### Troubleshooting
+
+- **`Permission denied` running `bin/ColRfinder` or `docker/ColRfinder`**:
+  the executable bit was lost (usually by git, sometimes by how the repo was
+  copied). Fix with `chmod +x bin/ColRfinder docker/ColRfinder wrapper.sh`.
+- **`ln: failed to create symbolic link ... File exists`**: something is
+  already at `/usr/local/bin/ColRfinder` (often a leftover from a previous
+  install attempt, possibly broken). Run `ls -la /usr/local/bin/ColRfinder`
+  to see what it points to, then `sudo rm -f /usr/local/bin/ColRfinder`
+  before re-creating the symlink.
+- **A stray `build/` directory appears after `pip install .`**: this is
+  normal local build output from `setuptools`, not part of the repo. It's
+  covered by `.gitignore`, so it's safe to delete (`rm -rf build/`) and
+  won't get committed if you push changes.
 
 ## Usage
 
@@ -94,7 +195,26 @@ drug-specific exclusion lists lives in [`colrfinder/data.py`](colrfinder/data.py
 To add a new drug's exclusion list, create a new `EXCLUSION_<DRUG>` dict
 following the same shape and register it in `EXCLUSION_REGISTRY`.
 
+## Repository layout
 
+```
+ColRfinder/
+├── colrfinder/
+│   ├── __init__.py
+│   ├── data.py       # embedded gene panels + exclusion lists
+│   ├── core.py        # pipeline steps, AMRFinderPlus/BLAST execution
+│   └── cli.py          # argument parsing / entry point (command: ColRfinder)
+├── bin/
+│   └── ColRfinder       # standalone bash launcher, no install required (Option B)
+├── docker/
+│   └── ColRfinder        # host-side launcher that wraps `docker run` (Option C)
+├── Dockerfile
+├── wrapper.sh              # Docker ENTRYPOINT (runs inside the container)
+├── pyproject.toml
+├── requirements.txt
+├── .gitignore
+└── README.md
+```
 
 ## License
 
