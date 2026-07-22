@@ -4,7 +4,7 @@ ColRfinder is an AMR mutation analysis pipeline built on top of
 [NCBI AMRFinderPlus](https://github.com/ncbi/amr). It runs AMRFinderPlus
 (and, for long-read assemblies, an ISfinder BLAST search) directly on a
 directory of FASTA assemblies, then processes the results into per-sample
-and cohort-level resistance reports -- with a dedicated workflow for
+and cohort-level resistance reports with a dedicated workflow for
 detecting colistin resistance, including upstream disruption of `mgrB`
 that a purely sequence-level check would miss.
 
