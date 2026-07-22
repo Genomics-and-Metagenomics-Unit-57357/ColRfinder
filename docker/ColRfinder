@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#
+# docker/ColRfinder - host-side launcher for the Dockerized ColRfinder image.
+#
+# Install this on your PATH (see README) and you can run:
+#
+#   ColRfinder --organism Klebsiella_pneumoniae --amrfinder_organism Klebsiella \
+#       --drug COLISTIN --assembly_type short \
+#       --input_dir assemblies/ --output_dir results/
+#
+# ...exactly as if colrfinder were installed natively -- this script quietly
+# translates it into the equivalent `docker run` call underneath: it finds
+# --input_dir / --output_dir / --is_db in your arguments, bind-mounts them
+# into the container, rewrites those three flags to point at the mounted
+# paths, and passes everything else straight through unchanged.
+#
+# Configuration (environment variables, all optional):
+#   COLRFINDER_IMAGE   Docker image tag to run (default: colrfinder:latest)
+#   COLRFINDER_DOCKER   Docker binary to use (default: docker)
+
+set -euo pipefail
+
+IMAGE="${COLRFINDER_IMAGE:-colrfinder:latest}"
+DOCKER_BIN="${COLRFINDER_DOCKER:-docker}"
+
+if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
+    echo "[ERROR] '$DOCKER_BIN' not found on PATH. Install Docker, or set COLRFINDER_DOCKER." >&2
+    exit 1
+fi
+
+if ! "$DOCKER_BIN" image inspect "$IMAGE" >/dev/null 2>&1; then
+    echo "[ERROR] Docker image '$IMAGE' not found locally." >&2
+    echo "        Build it first from the repo root with:" >&2
+    echo "          docker build -t $IMAGE ." >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Walk the arguments, pulling out --input_dir / --output_dir / --is_db
+# (accepting both "--flag value" and "--flag=value" forms) and rewriting
+# them to the paths they'll have inside the container. Everything else is
+# passed through untouched.
+# ---------------------------------------------------------------------------
+MOUNT_ARGS=()
+FINAL_ARGS=()
+
+HOST_INPUT_DIR=""
+HOST_OUTPUT_DIR=""
+HOST_ISDB_DIR=""
+ISDB_BASENAME=""
+
+args=("$@")
+i=0
+n=${#args[@]}
+while [ "$i" -lt "$n" ]; do
+    arg="${args[$i]}"
+    case "$arg" in
+        --input_dir=*)
+            HOST_INPUT_DIR="${arg#--input_dir=}"
+            FINAL_ARGS+=("--input_dir=/data/input")
+            ;;
+        --input_dir)
+            i=$((i + 1))
+            HOST_INPUT_DIR="${args[$i]:-}"
+            FINAL_ARGS+=("--input_dir" "/data/input")
+            ;;
+        --output_dir=*)
+            HOST_OUTPUT_DIR="${arg#--output_dir=}"
+            FINAL_ARGS+=("--output_dir=/data/output")
+            ;;
+        --output_dir)
+            i=$((i + 1))
+            HOST_OUTPUT_DIR="${args[$i]:-}"
+            FINAL_ARGS+=("--output_dir" "/data/output")
+            ;;
+        --is_db=*)
+            db_path="${arg#--is_db=}"
+            HOST_ISDB_DIR="$(cd "$(dirname "$db_path")" && pwd)"
+            ISDB_BASENAME="$(basename "$db_path")"
+            FINAL_ARGS+=("--is_db=/data/isdb/${ISDB_BASENAME}")
+            ;;
+        --is_db)
+            i=$((i + 1))
+            db_path="${args[$i]:-}"
+            HOST_ISDB_DIR="$(cd "$(dirname "$db_path")" && pwd)"
+            ISDB_BASENAME="$(basename "$db_path")"
+            FINAL_ARGS+=("--is_db" "/data/isdb/${ISDB_BASENAME}")
+            ;;
+        *)
+            FINAL_ARGS+=("$arg")
+            ;;
+    esac
+    i=$((i + 1))
+done
+
+if [ -n "$HOST_INPUT_DIR" ]; then
+    if [ ! -d "$HOST_INPUT_DIR" ]; then
+        echo "[ERROR] --input_dir not found: $HOST_INPUT_DIR" >&2
+        exit 1
+    fi
+    ABS_INPUT="$(cd "$HOST_INPUT_DIR" && pwd)"
+    MOUNT_ARGS+=("-v" "${ABS_INPUT}:/data/input:ro")
+fi
+
+if [ -n "$HOST_OUTPUT_DIR" ]; then
+    mkdir -p "$HOST_OUTPUT_DIR"
+    ABS_OUTPUT="$(cd "$HOST_OUTPUT_DIR" && pwd)"
+    MOUNT_ARGS+=("-v" "${ABS_OUTPUT}:/data/output")
+fi
+
+if [ -n "$HOST_ISDB_DIR" ]; then
+    MOUNT_ARGS+=("-v" "${HOST_ISDB_DIR}:/data/isdb:ro")
+fi
+
+# Run as the invoking user so files written under --output_dir aren't
+# root-owned on the host.
+exec "$DOCKER_BIN" run --rm \
+    --user "$(id -u):$(id -g)" \
+    "${MOUNT_ARGS[@]}" \
+    "$IMAGE" \
+    "${FINAL_ARGS[@]}"

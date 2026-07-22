@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colrfinder"
+version = "1.0.0"
+description = "AMR mutation analysis pipeline built on AMRFinderPlus, with a colistin-resistance (mgrB upstream disruption) reporting workflow."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "ColRfinder contributors" },
+]
+keywords = ["bioinformatics", "amr", "amrfinderplus", "colistin", "antimicrobial-resistance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+    "pandas>=1.5",
+]
+
+[project.scripts]
+ColRfinder = "colrfinder.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["colrfinder*"]

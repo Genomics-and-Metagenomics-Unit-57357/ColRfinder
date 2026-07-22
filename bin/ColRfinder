@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#
+# ColRfinder - launcher for the ColRfinder AMR mutation analysis pipeline.
+#
+# This lets you run the tool straight from a repo checkout without having
+# pip-installed the package first, e.g.:
+#
+#   ./bin/ColRfinder --list
+#   ./bin/ColRfinder --input_dir assemblies/ --organism Klebsiella_pneumoniae \
+#       --drug COLISTIN --assembly_type short --output_dir results/ \
+#       --amrfinder_organism Klebsiella
+#
+# If colrfinder has been pip-installed (`pip install .`), you can also just
+# run `ColRfinder` directly -- this wrapper is not required in that case.
+# This requires AMRFinderPlus and BLAST+ to already be on PATH (see README);
+# for a self-contained setup with those bundled, use the Docker wrapper
+# instead (docker/ColRfinder).
+
+set -euo pipefail
+
+# Resolve the real path of this script so it works via symlinks too.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
+
+PYTHON_BIN="${COLRFINDER_PYTHON:-python3}"
+
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    echo "[ERROR] '$PYTHON_BIN' not found on PATH. Set COLRFINDER_PYTHON to your interpreter." >&2
+    exit 1
+fi
+
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PYTHON_BIN" -m colrfinder.cli "$@"
