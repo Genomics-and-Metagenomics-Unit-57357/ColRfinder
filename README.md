@@ -51,9 +51,8 @@ organisms or exclusion entries.
 git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
 cd ColRfinder
 chmod +x bin/ColRfinder
-./bin/ColRfinder --help
 sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
-cd ~ && ColRfinder --help            # confirm it works from any directory
+cd ~ && ColRfinder --help         
 ```
 
 ## Usage
