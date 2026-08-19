@@ -1,37 +1,41 @@
 """
 colrfinder.core
 ================
-Core pipeline logic for ColRfinder.
+Core pipeline logic for ColRfinder (colistin-resistance only).
+
+Every step works from the embedded colistin gene panel from the start --
+there is no generic all-drug merge/filter stage and no merged_results.txt /
+filtered_mut.txt files. The only per-sample resistance report produced is
+col_filtered_mut.txt.
 
 Workflow per sample:
   Step 0  -> Run AMRFinderPlus on the assembly, producing BOTH
              the full report                                -> annotation/<sample>_AMR.txt   (-o)
              and the all-positions mutation report           -> annotation/<sample>_MUT.txt   (--mutation_all)
              (long mode only) Run ISfinder BLAST             -> annotation/<sample>_IS.txt
-  Step 1  -> Filter synonymous mutations                  -> <sample>/non_synonymous_mut.txt
-  Step 2  -> Gene-level coverage summary                  -> <sample>/cov_mut.txt
-  Step 3  -> Merge Step 1 + Step 2                         -> <sample>/merged_results.txt
-  Step 3b -> Add acquired-resistance genes from _AMR.txt   -> <sample>/merged_results.txt (updated, deduped)
-  Step 3c -> mgrB upstream disruption check                -> <sample>/mgrB_upstream_check.txt
-  Step 3d -> Fold flagged mgrB upstream hits into
-             merged_results.txt                              -> <sample>/merged_results.txt (updated)
-  Step 4  -> Apply drug-specific exclusion filter          -> <sample>/filtered_mut.txt
-  Step 5  -> Extract colistin genes                        -> <sample>/col_filtered_mut.txt
-  Step 6  -> Fold flagged mgrB upstream hits into the
-             colistin report                                -> <sample>/col_filtered_mut.txt (updated)
+  Step 1  -> Filter to colistin genes + drop synonymous muts -> <sample>/non_synonymous_mut.txt
+  Step 2  -> Gene-level coverage summary (colistin genes)    -> <sample>/cov_mut.txt
+  Step 3  -> Merge Step 1 + Step 2                           -> (in-memory only)
+  Step 3b -> Add acquired colistin-resistance genes from
+             _AMR.txt (e.g. mcr-like acquired genes)          -> (in-memory only)
+  Step 3c -> mgrB upstream disruption check                  -> <sample>/mgrB_upstream_check.txt
+  Step 4  -> Apply colistin exclusion filter                 -> (in-memory only)
+  Step 5  -> Fold flagged mgrB upstream hits in and write     -> <sample>/col_filtered_mut.txt
 
 Column scope:
   - Steps 1 and 2 retain all their natural columns.
-  - From Step 3 through Step 5 every file contains exactly four columns:
-      Element_symbol | Pct_coverage | Gene | Drug
-  - Step 6 (and everything downstream of it, including the concatenated
+  - The in-memory colistin table built by Steps 3-4 uses exactly four
+    columns: Element_symbol | Pct_coverage | Gene | Drug (Drug is always
+    "COLISTIN").
+  - Step 5 (and everything downstream of it, including the concatenated
     all_samples_col_filtered.txt) extends this to the COLISTIN_REPORT_COLUMNS
     schema, so that flagged mgrB upstream-check hits can be folded in without
-    losing their supporting detail (contig/coordinates/why flagged).
+    losing their supporting detail (contig/coordinates/why flagged). This is
+    the only per-sample file written for the resistance report.
 
 Coverage == 100 exclusion:
-  - Step 2  : 100% rows dropped before writing cov_mut.txt
-  - Step 3+ : slim_to_report_columns() enforces uniform schema
+  - Step 2 : 100% rows dropped before writing cov_mut.txt
+  - Step 3+: slim_to_report_columns() enforces uniform schema
 
 mgrB upstream check (only triggered when the mgrB_disruption row in
 cov_mut.txt has Pct_coverage == 100, i.e. mgrB looks intact at the
@@ -49,10 +53,11 @@ NO_IS_HITS) before writing mgrB_upstream_check.txt, so every row in that
 per-sample file is already a genuine hit worth surfacing.
 
 Duplicate-gene handling (Step 3b):
-  Acquired-resistance genes pulled from the full *_AMR.txt report (i.e.
-  rows that are NOT point mutations) are only appended to merged_results.txt
-  if that gene is not already present (case-insensitive) from the
-  MUT-derived Step 3 data, to avoid double-counting.
+  Acquired colistin-resistance genes pulled from the full *_AMR.txt report
+  (i.e. rows that are NOT point mutations, filtered to Class/Subclass
+  mentioning COLISTIN/POLYMYXIN) are only added if that gene is not already
+  present (case-insensitive) from the MUT-derived Step 3 data, to avoid
+  double-counting.
 
 NOTE ON ASSUMPTIONS (please sanity-check against your AMRFinderPlus version):
   - --mutation_all requires an organism (-O) to be specified, since the
@@ -71,7 +76,6 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -90,11 +94,13 @@ COLUMN_NAMES = [
     "Closest_ref_accession", "Closest_ref_name", "HMM_accession", "HMM_description",
 ]
 
+DRUG_LABEL = "COLISTIN"
+
 REPORT_COLUMNS = ["Element_symbol", "Pct_coverage", "Gene", "Drug"]
 
-# Extended schema used from Step 6 onward for the colistin report, once
-# flagged mgrB upstream-check hits (which carry contig/coordinate/reason
-# detail that doesn't fit REPORT_COLUMNS) are folded in.
+# Extended schema used for the final colistin report, once flagged mgrB
+# upstream-check hits (which carry contig/coordinate/reason detail that
+# doesn't fit REPORT_COLUMNS) are folded in.
 MGRB_EXTRA_COLUMNS = ["Contig_id", "Start", "Stop", "Strand", "Check", "Result", "Details"]
 COLISTIN_REPORT_COLUMNS = REPORT_COLUMNS + MGRB_EXTRA_COLUMNS
 
@@ -199,6 +205,11 @@ def sample_output_dir(output_dir: Path, sample: str) -> Path:
     return d
 
 
+def _gene_prefix(element_symbol: str) -> str:
+    s = str(element_symbol)
+    return s.split("_")[0] if "_" in s else s
+
+
 # ---------------------------------------------------------------------------
 # Synonymous mutation detection
 # ---------------------------------------------------------------------------
@@ -232,7 +243,7 @@ def is_synonymous(element_symbol: str) -> bool:
 def slim_to_report_columns(df: pd.DataFrame) -> pd.DataFrame:
     """
     Retain only REPORT_COLUMNS. Any absent column is added as NaN so the
-    schema is uniform across all files from Step 3 onward.
+    schema is uniform.
     The 100% coverage exclusion is NOT applied here -- it only applies to
     gene_disruption rows in Step 2.
     """
@@ -243,30 +254,34 @@ def slim_to_report_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Step 1 -- Non-synonymous mutation filter  (per sample)
+# Step 1 -- Restrict to colistin genes + non-synonymous filter  (per sample)
 # ---------------------------------------------------------------------------
 
-def step1_nonsynonymous(df: pd.DataFrame, sample_dir: Path) -> pd.DataFrame:
+def step1_colistin_nonsynonymous(df: pd.DataFrame, colistin_genes: list[str],
+                                  sample_dir: Path) -> pd.DataFrame:
     """
-    Remove synonymous mutations. Retains all original AMRFinderPlus columns.
-    Writes non_synonymous_mut.txt.
+    Restrict to rows whose gene (the Element_symbol prefix before "_") is in
+    the colistin gene panel, then remove synonymous mutations. Retains all
+    original AMRFinderPlus columns. Writes non_synonymous_mut.txt.
     """
-    non_syn = df[~df["Element_symbol"].apply(is_synonymous)].copy()
+    gene_set = set(colistin_genes)
+    in_panel = df["Element_symbol"].apply(lambda s: _gene_prefix(s) in gene_set)
+    non_syn = df[in_panel & ~df["Element_symbol"].apply(is_synonymous)].copy()
+
     out_path = sample_dir / "non_synonymous_mut.txt"
     non_syn.to_csv(out_path, sep="\t", index=False)
     return non_syn
 
 
 # ---------------------------------------------------------------------------
-# Step 2 -- Gene-level coverage summary  (per sample)
+# Step 2 -- Gene-level coverage summary (colistin genes only)  (per sample)
 # ---------------------------------------------------------------------------
 
 def step2_coverage(df: pd.DataFrame,
-                    drug_to_genes: dict[str, list[str]],
-                    all_genes: list[str],
+                    colistin_genes: list[str],
                     sample_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    For each gene in the drug-gene list, produce exactly ONE summary row:
+    For each colistin gene, produce exactly ONE summary row:
 
       Gene present in MUT file  ->  Element_symbol = gene_disruption
                                     Pct_coverage   = coverage of first match
@@ -285,28 +300,22 @@ def step2_coverage(df: pd.DataFrame,
                     100%-coverage mgrB_disruption row and would never find
                     one in the filtered table.
     """
-    gene_to_drugs: dict[str, list[str]] = defaultdict(list)
-    for drug, genes in drug_to_genes.items():
-        for gene in genes:
-            gene_to_drugs[gene].append(drug)
-
     records = []
-    for gene in all_genes:
+    for gene in colistin_genes:
         gene_rows = df[df["Element_symbol"].str.startswith(gene + "_", na=False)]
-        drugs_str = "; ".join(gene_to_drugs[gene])
 
         if not gene_rows.empty:
             coverage = gene_rows.iloc[0]["Pct_coverage"]
             records.append({
                 "Gene": gene,
-                "Drug": drugs_str,
+                "Drug": DRUG_LABEL,
                 "Element_symbol": f"{gene}_disruption",
                 "Pct_coverage": coverage,
             })
         else:
             records.append({
                 "Gene": gene,
-                "Drug": drugs_str,
+                "Drug": DRUG_LABEL,
                 "Element_symbol": f"{gene}_absent",
                 "Pct_coverage": 0.0,
             })
@@ -325,24 +334,18 @@ def step2_coverage(df: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------
-# Step 3 -- Merge non-synonymous + coverage  (per sample)
+# Step 3 -- Merge non-synonymous + coverage (in-memory only, no file write)
 # ---------------------------------------------------------------------------
 
-def step3_merge(non_syn_df: pd.DataFrame,
-                 cov_df: pd.DataFrame,
-                 drug_to_genes: dict[str, list[str]],
-                 sample_dir: Path) -> pd.DataFrame:
+def step3_merge(non_syn_df: pd.DataFrame, cov_df: pd.DataFrame) -> pd.DataFrame:
     """
     Outer-join the non-synonymous mutations with the gene-level coverage
-    summary, then back-fill Gene and Drug for every non-syn row using a
-    gene-prefix lookup against drug_to_genes.
+    summary, then back-fill Gene/Drug for every non-syn row.
     Output columns: Element_symbol | Pct_coverage | Gene | Drug
-    """
-    gene_to_drugs: dict[str, list[str]] = defaultdict(list)
-    for drug, genes in drug_to_genes.items():
-        for gene in genes:
-            gene_to_drugs[gene].append(drug)
 
+    This result feeds directly into Step 3b/4/5 -- it is never written to
+    disk as an intermediate "merged_results.txt" file.
+    """
     cov_slim = cov_df[["Element_symbol", "Gene", "Drug", "Pct_coverage"]].copy()
     cov_slim = cov_slim.rename(columns={"Pct_coverage": "Pct_coverage_cov"})
 
@@ -351,55 +354,56 @@ def step3_merge(non_syn_df: pd.DataFrame,
     merged["Pct_coverage"] = merged["Pct_coverage"].combine_first(merged["Pct_coverage_cov"])
     merged.drop(columns=["Pct_coverage_cov"], inplace=True)
 
-    def _gene_from_sym(sym: str) -> str:
-        return sym.split("_")[0] if "_" in sym else sym
-
     def fill_gene(row):
         val = row.get("Gene", "")
         if pd.notna(val) and str(val).strip():
             return val
-        return _gene_from_sym(str(row.get("Element_symbol", "")))
+        return _gene_prefix(str(row.get("Element_symbol", "")))
 
     def fill_drug(row):
         val = row.get("Drug", "")
         if pd.notna(val) and str(val).strip():
             return val
-        gene = _gene_from_sym(str(row.get("Element_symbol", "")))
-        return "; ".join(gene_to_drugs.get(gene, []))
+        return DRUG_LABEL
 
     merged["Gene"] = merged.apply(fill_gene, axis=1)
     merged["Drug"] = merged.apply(fill_drug, axis=1)
     merged = slim_to_report_columns(merged)
 
-    out_path = sample_dir / "merged_results.txt"
-    merged.to_csv(out_path, sep="\t", index=False)
     return merged
 
 
 # ---------------------------------------------------------------------------
-# Step 3b -- Add acquired-resistance genes from the full _AMR.txt  (per sample)
+# Step 3b -- Add acquired colistin-resistance genes from the full _AMR.txt
+#            (in-memory only, no file write)  (per sample)
 # ---------------------------------------------------------------------------
 
-def step3b_merge_acquired_genes(merged_df: pd.DataFrame,
-                                 amr_full_df: pd.DataFrame,
-                                 sample_dir: Path) -> pd.DataFrame:
+def step3b_add_acquired_colistin_genes(base_df: pd.DataFrame,
+                                        amr_full_df: pd.DataFrame) -> pd.DataFrame:
     """
-    Supplement merged_df with acquired-resistance genes from the full
-    AMRFinderPlus report (rows where Subtype != "POINT", e.g. mcr-1,
-    blaKPC-3, etc. -- genes that are not chromosomal point mutations).
+    Supplement base_df with acquired colistin-resistance genes from the
+    full AMRFinderPlus report (rows where Subtype != "POINT" AND
+    Class/Subclass mentions COLISTIN or POLYMYXIN -- e.g. mcr-like genes,
+    which are acquired elements rather than chromosomal point mutations and
+    therefore never appear in the colistin gene panel).
 
-    A gene is skipped if it is already present in merged_df["Gene"]
+    A gene is skipped if it is already present in base_df["Gene"]
     (case-insensitive) from the MUT-derived Step 3 data, so nothing is
-    duplicated. Re-writes merged_results.txt with any new rows appended.
+    duplicated.
     """
     if amr_full_df is None or amr_full_df.empty:
-        return merged_df
+        return base_df
 
-    acquired = amr_full_df[amr_full_df["Subtype"] != "POINT"].copy()
+    is_acquired = amr_full_df["Subtype"] != "POINT"
+    is_colistin = (
+        amr_full_df["Class"].astype(str).str.upper().str.contains("COLISTIN|POLYMYXIN", regex=True, na=False)
+        | amr_full_df["Subclass"].astype(str).str.upper().str.contains("COLISTIN|POLYMYXIN", regex=True, na=False)
+    )
+    acquired = amr_full_df[is_acquired & is_colistin].copy()
     if acquired.empty:
-        return merged_df
+        return base_df
 
-    existing_genes = {str(g).strip().lower() for g in merged_df["Gene"].dropna().unique()}
+    existing_genes = {str(g).strip().lower() for g in base_df["Gene"].dropna().unique()}
 
     new_rows = []
     seen_new: set[str] = set()
@@ -409,21 +413,17 @@ def step3b_merge_acquired_genes(merged_df: pd.DataFrame,
         if not gene_name or key in existing_genes or key in seen_new:
             continue
         seen_new.add(key)
-        drug = row.get("Subclass") or row.get("Class") or ""
         new_rows.append({
             "Element_symbol": gene_name,
             "Pct_coverage": row.get("Pct_coverage"),
             "Gene": gene_name,
-            "Drug": drug,
+            "Drug": DRUG_LABEL,
         })
 
     if not new_rows:
-        return merged_df
+        return base_df
 
-    merged_out = pd.concat([merged_df, pd.DataFrame(new_rows)], ignore_index=True)
-    out_path = sample_dir / "merged_results.txt"
-    merged_out.to_csv(out_path, sep="\t", index=False)
-    return merged_out
+    return pd.concat([base_df, pd.DataFrame(new_rows)], ignore_index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -623,94 +623,17 @@ def check_mgrb_upstream(cov_df_full: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------
-# Shared helper: fold flagged mgrB upstream hits into a REPORT_COLUMNS-shaped
-# file. Used by both Step 3d (merged_results.txt) and Step 6
-# (col_filtered_mut.txt) so the two stay in sync and never duplicate logic.
+# Step 4 -- Colistin exclusion filter (in-memory only, no file write)
 # ---------------------------------------------------------------------------
 
-def _mgrb_hits_as_extended_rows(mgrb_df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Convert the per-sample mgrB_upstream_check.txt table (flagged hits only)
-    into rows matching COLISTIN_REPORT_COLUMNS, ready to append to another
-    report. Returns an empty (correctly-columned) frame if mgrb_df is empty.
-    """
-    if mgrb_df is None or mgrb_df.empty:
-        return pd.DataFrame(columns=COLISTIN_REPORT_COLUMNS)
-
-    rows = []
-    for _, row in mgrb_df.iterrows():
-        rows.append({
-            "Element_symbol": f"{row.get('Gene', MGRB_GENE_NAME)}_upstream_risk",
-            "Pct_coverage": row.get("Pct_coverage"),
-            "Gene": row.get("Gene", MGRB_GENE_NAME),
-            "Drug": "COLISTIN",
-            "Contig_id": row.get("Contig_id"),
-            "Start": row.get("Start"),
-            "Stop": row.get("Stop"),
-            "Strand": row.get("Strand"),
-            "Check": row.get("Check"),
-            "Result": row.get("Result"),
-            "Details": row.get("Details"),
-        })
-    return pd.DataFrame(rows, columns=COLISTIN_REPORT_COLUMNS)
-
-
-def _fold_mgrb_hits_and_write(base_df: pd.DataFrame, mgrb_df: pd.DataFrame,
-                               out_path: Path) -> pd.DataFrame:
-    """
-    Extend base_df's schema to COLISTIN_REPORT_COLUMNS (blank extra columns
-    for rows that didn't come from the mgrB check), append any flagged mgrB
-    hit rows, write the result to out_path, and return it.
-    """
-    base = base_df.copy()
-    for col in COLISTIN_REPORT_COLUMNS:
-        if col not in base.columns:
-            base[col] = pd.NA
-    base = base[COLISTIN_REPORT_COLUMNS]
-
-    mgrb_rows = _mgrb_hits_as_extended_rows(mgrb_df)
-    combined = pd.concat([base, mgrb_rows], ignore_index=True) if not mgrb_rows.empty else base
-
-    combined.to_csv(out_path, sep="\t", index=False)
-    return combined
-
-
-# ---------------------------------------------------------------------------
-# Step 3d -- Fold flagged mgrB upstream hits into merged_results.txt  (per sample)
-# ---------------------------------------------------------------------------
-
-def step3d_add_mgrb_to_merged(merged_df: pd.DataFrame,
-                               mgrb_df: pd.DataFrame,
-                               sample_dir: Path) -> pd.DataFrame:
-    """
-    Re-writes merged_results.txt with any flagged mgrB upstream hits folded
-    in, extending its schema from REPORT_COLUMNS to COLISTIN_REPORT_COLUMNS.
-
-    IMPORTANT: this writes an updated file to disk but deliberately does NOT
-    feed back into merged_df used downstream by step4_filter/step5_colistin
-    -- those still work off the original 4-column merged_df, so the mgrB
-    upstream-risk row isn't accidentally run through exclusion filtering
-    twice (it's independently folded into col_filtered_mut.txt by Step 6).
-    """
-    return _fold_mgrb_hits_and_write(merged_df, mgrb_df, sample_dir / "merged_results.txt")
-
-
-# ---------------------------------------------------------------------------
-# Step 4 -- Drug-specific exclusion filter  (per sample)
-# ---------------------------------------------------------------------------
-
-def step4_filter(merged_df: pd.DataFrame,
+def step4_filter(base_df: pd.DataFrame,
                   exclude_terms: set[str],
-                  cov_threshold: float,
-                  sample_dir: Path) -> pd.DataFrame:
+                  cov_threshold: float) -> pd.DataFrame:
     """
-    Input is already slimmed to REPORT_COLUMNS.
-
-    The exclusion set corresponds to the drug chosen via --drug, so only
-    that drug's exclusion list is applied here.
+    Input is already restricted to colistin genes (REPORT_COLUMNS schema).
 
     Exclude a row if ANY of these conditions holds:
-      1. normalize_symbol(Element_symbol) is in the exclusion set.
+      1. normalize_symbol(Element_symbol) is in the colistin exclusion set.
       2. Pct_coverage < cov_threshold.
 
     Note: 100% coverage is NOT a blanket exclusion here -- that only applies
@@ -727,62 +650,50 @@ def step4_filter(merged_df: pd.DataFrame,
             pass
         return False
 
-    mask = merged_df.apply(should_exclude, axis=1)
-    filtered = merged_df[~mask].copy()
-
-    out_path = sample_dir / "filtered_mut.txt"
-    filtered.to_csv(out_path, sep="\t", index=False)
-    return filtered
+    mask = base_df.apply(should_exclude, axis=1)
+    return base_df[~mask].copy()
 
 
 # ---------------------------------------------------------------------------
-# Step 5 -- Colistin gene extraction  (per sample)
+# Step 5 -- Fold flagged mgrB upstream hits into the colistin report and
+#           write col_filtered_mut.txt  (per sample)
 # ---------------------------------------------------------------------------
 
-def step5_colistin(filtered_df: pd.DataFrame,
-                    drug_to_genes: dict[str, list[str]],
-                    sample_dir: Path) -> pd.DataFrame:
+def _mgrb_hits_as_extended_rows(mgrb_df: pd.DataFrame) -> pd.DataFrame:
     """
-    Extract rows belonging to COLISTIN genes using the drug-gene list as the
-    primary source, with the Drug column as a fallback.
-    Input and output share the same four REPORT_COLUMNS.
+    Convert the per-sample mgrB_upstream_check.txt table (flagged hits only)
+    into rows matching COLISTIN_REPORT_COLUMNS, ready to append to the
+    colistin report. Returns an empty (correctly-columned) frame if mgrb_df
+    is empty.
     """
-    colistin_genes = {
-        gene
-        for drug, genes in drug_to_genes.items()
-        if "COLISTIN" in drug.upper()
-        for gene in genes
-    }
+    if mgrb_df is None or mgrb_df.empty:
+        return pd.DataFrame(columns=COLISTIN_REPORT_COLUMNS)
 
-    def is_colistin_row(row) -> bool:
-        gene_col = str(row.get("Gene", ""))
-        if gene_col and gene_col in colistin_genes:
-            return True
-        symbol = str(row.get("Element_symbol", ""))
-        gene_from_symbol = symbol.split("_")[0] if "_" in symbol else symbol
-        if gene_from_symbol in colistin_genes:
-            return True
-        if any(kw in str(row.get("Drug", "")).upper() for kw in ["COLISTIN", "POLYMYXIN"]):
-            return True
-        return False
-
-    colistin_df = filtered_df[filtered_df.apply(is_colistin_row, axis=1)].copy()
-    out_path = sample_dir / "col_filtered_mut.txt"
-    colistin_df.to_csv(out_path, sep="\t", index=False)
-    return colistin_df
+    rows = []
+    for _, row in mgrb_df.iterrows():
+        rows.append({
+            "Element_symbol": f"{row.get('Gene', MGRB_GENE_NAME)}_upstream_risk",
+            "Pct_coverage": row.get("Pct_coverage"),
+            "Gene": row.get("Gene", MGRB_GENE_NAME),
+            "Drug": DRUG_LABEL,
+            "Contig_id": row.get("Contig_id"),
+            "Start": row.get("Start"),
+            "Stop": row.get("Stop"),
+            "Strand": row.get("Strand"),
+            "Check": row.get("Check"),
+            "Result": row.get("Result"),
+            "Details": row.get("Details"),
+        })
+    return pd.DataFrame(rows, columns=COLISTIN_REPORT_COLUMNS)
 
 
-# ---------------------------------------------------------------------------
-# Step 6 -- Fold flagged mgrB upstream hits into the colistin report  (per sample)
-# ---------------------------------------------------------------------------
-
-def step6_add_mgrb_upstream_hits(colistin_df: pd.DataFrame,
+def step5_add_mgrb_upstream_hits(colistin_df: pd.DataFrame,
                                   mgrb_df: pd.DataFrame,
                                   sample_dir: Path) -> pd.DataFrame:
     """
-    Fold the flagged rows of mgrB_upstream_check.txt into col_filtered_mut.txt
-    so the final colistin report captures both:
-      - sequence-level mutations/disruptions (Steps 1-5), and
+    Fold the flagged rows of mgrB_upstream_check.txt into the colistin table
+    so the final report captures both:
+      - sequence-level mutations/disruptions (Steps 1-4), and
       - upstream risk to mgrB that wouldn't otherwise show up as a
         sequence-level disruption (contig break or IS element near mgrB).
 
@@ -794,12 +705,22 @@ def step6_add_mgrb_upstream_hits(colistin_df: pd.DataFrame,
 
     Output schema is COLISTIN_REPORT_COLUMNS: the original four
     REPORT_COLUMNS plus MGRB_EXTRA_COLUMNS (Contig_id/Start/Stop/Strand/
-    Check/Result/Details). Rows coming from Steps 1-5 leave the extra
+    Check/Result/Details). Rows coming from Steps 1-4 leave the extra
     columns blank; rows coming from the mgrB check leave Drug fixed to
-    "COLISTIN" (mgrB is only ever a colistin-resistance gene in the panel).
-    Re-writes col_filtered_mut.txt with the combined result.
+    "COLISTIN". This is the single write of col_filtered_mut.txt.
     """
-    return _fold_mgrb_hits_and_write(colistin_df, mgrb_df, sample_dir / "col_filtered_mut.txt")
+    base = colistin_df.copy()
+    for col in COLISTIN_REPORT_COLUMNS:
+        if col not in base.columns:
+            base[col] = pd.NA
+    base = base[COLISTIN_REPORT_COLUMNS]
+
+    mgrb_rows = _mgrb_hits_as_extended_rows(mgrb_df)
+    combined = pd.concat([base, mgrb_rows], ignore_index=True) if not mgrb_rows.empty else base
+
+    out_path = sample_dir / "col_filtered_mut.txt"
+    combined.to_csv(out_path, sep="\t", index=False)
+    return combined
 
 
 # ---------------------------------------------------------------------------
@@ -807,84 +728,51 @@ def step6_add_mgrb_upstream_hits(colistin_df: pd.DataFrame,
 # ---------------------------------------------------------------------------
 
 def process_sample(mut_fp: Path,
-                    drug_to_genes: dict[str, list[str]],
-                    all_genes: list[str],
+                    colistin_genes: list[str],
                     exclude_terms: set[str],
                     cov_threshold: float,
                     output_dir: Path,
                     amr_full_df: pd.DataFrame,
                     assembly_type: str,
                     fasta_path: Path,
-                    is_blast_path: Path | None) -> tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+                    is_blast_path: Path | None) -> tuple[str, pd.DataFrame, pd.DataFrame]:
     """
-    Run the full pipeline for one sample.
-    Returns the sample name, its filtered DataFrame, its colistin DataFrame
-    (including any folded-in flagged mgrB upstream hits), and its mgrB
-    upstream-check DataFrame.
+    Run the full colistin pipeline for one sample.
+    Returns the sample name, its colistin DataFrame (including any
+    folded-in flagged mgrB upstream hits), and its mgrB upstream-check
+    DataFrame.
     """
     sample = mut_fp.stem.replace("_MUT", "")
     smp_dir = sample_output_dir(output_dir, sample)
 
     df = load_mut_file(mut_fp)
 
-    non_syn_df = step1_nonsynonymous(df, smp_dir)
-    cov_df, cov_df_full = step2_coverage(df, drug_to_genes, all_genes, smp_dir)
-    merged_df = step3_merge(non_syn_df, cov_df, drug_to_genes, smp_dir)
-    merged_df = step3b_merge_acquired_genes(merged_df, amr_full_df, smp_dir)
+    non_syn_df = step1_colistin_nonsynonymous(df, colistin_genes, smp_dir)
+    cov_df, cov_df_full = step2_coverage(df, colistin_genes, smp_dir)
+    base_df = step3_merge(non_syn_df, cov_df)
+    base_df = step3b_add_acquired_colistin_genes(base_df, amr_full_df)
     mgrb_df = check_mgrb_upstream(cov_df_full, amr_full_df, df, assembly_type,
                                    fasta_path, is_blast_path, smp_dir)
-    # Fold flagged mgrB upstream hits into merged_results.txt. Note this
-    # writes an updated file but intentionally does not change merged_df
-    # itself -- step4_filter/step5_colistin below still run on the original
-    # 4-column merged_df, so the mgrB row isn't run through the exclusion
-    # filter a second time (it's added to col_filtered_mut.txt separately,
-    # by Step 6, right after colistin extraction).
-    step3d_add_mgrb_to_merged(merged_df, mgrb_df, smp_dir)
-    filtered_df = step4_filter(merged_df, exclude_terms, cov_threshold, smp_dir)
-    colistin_df = step5_colistin(filtered_df, drug_to_genes, smp_dir)
-    colistin_df = step6_add_mgrb_upstream_hits(colistin_df, mgrb_df, smp_dir)
+    colistin_df = step4_filter(base_df, exclude_terms, cov_threshold)
+    colistin_df = step5_add_mgrb_upstream_hits(colistin_df, mgrb_df, smp_dir)
 
-    outputs = ["non_synonymous_mut.txt", "cov_mut.txt", "merged_results.txt",
-               "mgrB_upstream_check.txt", "filtered_mut.txt", "col_filtered_mut.txt"]
+    outputs = ["non_synonymous_mut.txt", "cov_mut.txt",
+               "mgrB_upstream_check.txt", "col_filtered_mut.txt"]
     statuses = ["OK" if (smp_dir / f).exists() else "MISSING" for f in outputs]
     print(f"  [{sample}]  " + "  ".join(f"{f}:{s}" for f, s in zip(outputs, statuses)))
 
-    return sample, filtered_df, colistin_df, mgrb_df
+    return sample, colistin_df, mgrb_df
 
 
 # ---------------------------------------------------------------------------
 # Concatenated output across all samples
 # ---------------------------------------------------------------------------
 
-def write_concatenated_filtered(sample_results: list[tuple[str, pd.DataFrame]],
-                                 output_dir: Path) -> None:
-    out_path = output_dir / "all_samples_filtered.txt"
-    all_cols = ["Sample"] + REPORT_COLUMNS
-    frames = []
-
-    for sample, filtered_df in sample_results:
-        if filtered_df.empty:
-            frames.append(pd.DataFrame(
-                [[sample] + ["N/A"] * len(REPORT_COLUMNS)], columns=all_cols
-            ))
-        else:
-            df = filtered_df[REPORT_COLUMNS].copy()
-            df.insert(0, "Sample", sample)
-            frames.append(df)
-
-    combined = pd.concat(frames, ignore_index=True)
-    combined.to_csv(out_path, sep="\t", index=False)
-
-    n_empty = sum(1 for _, df in sample_results if df.empty)
-    print(f"\n[Concat] All-sample filtered output -> {out_path}")
-    print(f"         {len(sample_results)} samples  |  {n_empty} empty (written as N/A)")
-
-
 def write_concatenated_col_filtered(col_results: list[tuple[str, pd.DataFrame]],
                                      output_dir: Path) -> None:
     """
     Writes all_samples_col_filtered.txt using COLISTIN_REPORT_COLUMNS, so the
-    concatenated report includes the same mgrB-upstream-hit rows that Step 6
+    concatenated report includes the same mgrB-upstream-hit rows that Step 5
     folded into each sample's col_filtered_mut.txt.
     """
     out_path = output_dir / "all_samples_col_filtered.txt"
@@ -911,6 +799,61 @@ def write_concatenated_col_filtered(col_results: list[tuple[str, pd.DataFrame]],
     n_empty = sum(1 for _, df in col_results if df.empty)
     print(f"[Concat] All-sample colistin filtered output -> {out_path}")
     print(f"         {len(col_results)} samples  |  {n_empty} empty (written as N/A)")
+
+
+def write_col_type_summary(col_results: list[tuple[str, pd.DataFrame]],
+                            output_dir: Path) -> None:
+    """
+    Derive a new, separate cohort-level report from the SAME per-sample
+    colistin DataFrames used by write_concatenated_col_filtered() --
+    does NOT read from or modify all_samples_col_filtered.txt or any
+    per-sample file.
+
+    One row per sample, three columns:
+      Sample    -- sample name
+      Col_Type  -- "ColS" if the sample has no genuine colistin mechanism
+                   hit (i.e. col_df is empty, meaning col_filtered_mut.txt
+                   is the N/A placeholder), "ColR" otherwise.
+      Mechanism -- every Element_symbol found for that sample (e.g. from
+                   multiple mechanisms/rows in col_filtered_mut.txt),
+                   de-duplicated in order and joined with " , ".
+                   "N/A" for ColS samples.
+
+    Writes all_samples_col_type_summary.txt.
+    """
+    out_path = output_dir / "all_samples_col_type_summary.txt"
+    records = []
+
+    for sample, col_df in col_results:
+        symbols: list[str] = []
+        if col_df is not None and not col_df.empty and "Element_symbol" in col_df.columns:
+            for s in col_df["Element_symbol"].tolist():
+                if pd.isna(s):
+                    continue
+                s = str(s).strip()
+                if not s or s.upper() == "N/A":
+                    continue
+                symbols.append(s)
+
+        # de-duplicate while preserving first-seen order
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for s in symbols:
+            if s not in seen:
+                seen.add(s)
+                ordered.append(s)
+
+        if ordered:
+            records.append({"Sample": sample, "Col_Type": "ColR", "Mechanism": " , ".join(ordered)})
+        else:
+            records.append({"Sample": sample, "Col_Type": "ColS", "Mechanism": "N/A"})
+
+    result_df = pd.DataFrame(records, columns=["Sample", "Col_Type", "Mechanism"])
+    result_df.to_csv(out_path, sep="\t", index=False)
+
+    n_colr = sum(1 for r in records if r["Col_Type"] == "ColR")
+    print(f"[Concat] All-sample colistin type summary -> {out_path}")
+    print(f"         {len(records)} samples  |  {n_colr} ColR  |  {len(records) - n_colr} ColS")
 
 
 def write_concatenated_mgrb_check(mgrb_results: list[tuple[str, pd.DataFrame]],
@@ -941,7 +884,7 @@ def write_concatenated_mgrb_check(mgrb_results: list[tuple[str, pd.DataFrame]],
 # ---------------------------------------------------------------------------
 
 def run_pipeline(args) -> None:
-    """Run the full ColRfinder pipeline from a parsed argparse.Namespace."""
+    """Run the full ColRfinder (colistin-only) pipeline from a parsed argparse.Namespace."""
     from .data import parse_exclude_list, parse_gene_list  # local import avoids cycle
 
     input_dir = Path(args.input_dir)
@@ -957,7 +900,7 @@ def run_pipeline(args) -> None:
     fasta_files = collect_fasta_files(input_dir)
     print(f"\nFound {len(fasta_files)} assembly FASTA file(s) in {input_dir}")
     print(f"Organism      : {args.organism}")
-    print(f"Drug          : {args.drug.upper()}")
+    print(f"Drug          : {DRUG_LABEL} (colistin-only pipeline)")
     print(f"Assembly type : {args.assembly_type}")
 
     # ---- Step 0: run AMRFinderPlus (+ ISfinder for long reads) ----
@@ -984,15 +927,14 @@ def run_pipeline(args) -> None:
         print(f"  [{sample}] AMR: {amr_path.name}  MUT: {mut_path.name}")
         mut_files.append(mut_path)
 
-    drug_to_genes, all_genes = parse_gene_list(args.organism)
-    print(f"\nGene list: {len(drug_to_genes)} drug classes, {len(all_genes)} unique genes")
+    colistin_genes = parse_gene_list(args.organism)
+    print(f"\nColistin gene panel: {len(colistin_genes)} genes")
 
-    exclude_terms = parse_exclude_list(args.organism, args.drug)
-    print(f"Exclusion list ({args.drug.upper()}): {len(exclude_terms)} entries")
+    exclude_terms = parse_exclude_list(args.organism)
+    print(f"Colistin exclusion list: {len(exclude_terms)} entries")
     print(f"Coverage threshold: {args.cov_threshold}%\n")
 
     print("Processing samples:")
-    sample_results: list[tuple[str, pd.DataFrame]] = []
     col_results: list[tuple[str, pd.DataFrame]] = []
     mgrb_results: list[tuple[str, pd.DataFrame]] = []
 
@@ -1002,17 +944,16 @@ def run_pipeline(args) -> None:
         amr_full_df = amr_full_dfs[sample]
         is_blast_path = (annotation_dir / f"{sample}_IS.txt") if args.assembly_type == "long" else None
 
-        sample_name, filtered_df, colistin_df, mgrb_df = process_sample(
-            mut_fp, drug_to_genes, all_genes, exclude_terms,
+        sample_name, colistin_df, mgrb_df = process_sample(
+            mut_fp, colistin_genes, exclude_terms,
             args.cov_threshold, output_dir,
             amr_full_df, args.assembly_type, fasta_path, is_blast_path,
         )
-        sample_results.append((sample_name, filtered_df))
         col_results.append((sample_name, colistin_df))
         mgrb_results.append((sample_name, mgrb_df))
 
-    write_concatenated_filtered(sample_results, output_dir)
     write_concatenated_col_filtered(col_results, output_dir)
+    write_col_type_summary(col_results, output_dir)
     write_concatenated_mgrb_check(mgrb_results, output_dir)
     print(f"\nDone. Per-sample results written to: {output_dir}/<sample>/")
     print(f"Annotation files (AMR/MUT/IS) written to: {annotation_dir}/")

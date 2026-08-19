@@ -1,76 +1,42 @@
 """
 colrfinder.data
 ================
-Embedded reference data used by the pipeline:
+Embedded reference data used by the pipeline. ColRfinder is colistin-only:
 
-  GENE_LIST_DATA        organism -> [(drug, gene), ...]
-  EXCLUSION_COLISTIN     organism -> [element_symbol, ...]
-  EXCLUSION_TIGECYCLINE  organism -> [element_symbol, ...]
-  EXCLUSION_REGISTRY     drug (upper-cased) -> its exclusion dict
+  GENE_LIST_DATA     organism -> [gene, ...]           (colistin-associated genes)
+  EXCLUSION_COLISTIN organism -> [element_symbol, ...]  (benign/exclude list)
 
 To add a new organism or exclusion entry, edit the dicts below directly.
-To support a new drug's exclusion list, add a new EXCLUSION_<DRUG> dict
-and register it in EXCLUSION_REGISTRY.
 """
 
 from __future__ import annotations
 
 import sys
-from collections import defaultdict
 
 # ===========================================================================
-# Gene list
+# Gene list (colistin only)
 # ===========================================================================
-# Format: { "Organism": [("DRUG", "gene"), ...] }
+# Format: { "Organism": ["gene", ...] }
 # Organism names must match exactly what the user passes to --organism.
 # ===========================================================================
-GENE_LIST_DATA: dict[str, list[tuple[str, str]]] = {
+GENE_LIST_DATA: dict[str, list[str]] = {
     "Acinetobacter_baumannii": [
-        ("EFFLUX", "adeR"),
-        ("EFFLUX", "adeS"),
-        ("TIGECYCLINE", "adeL"),
-        ("TIGECYCLINE", "adeS"),
-        ("COLISTIN", "lpxA"),
-        ("COLISTIN", "lpxC"),
-        ("COLISTIN", "pmrA"),
-        ("COLISTIN", "pmrB"),
-        ("COLISTIN", "pmrC"),
-        ("CEFIDEROCOL", "baeR"),
-        ("CEFIDEROCOL", "baeS"),
-        ("CARBAPENEM/SULBACTAM-DURLOBACTAM", "ftsI"),
-        ("SULBACTAM-DURLOBACTAM", "ftsI"),
-        ("QUINOLONE", "gyrA"),
-        ("QUINOLONE", "parC"),
-        ("RIFAMPIN", "rpoB"),
+        "lpxA",
+        "lpxC",
+        "pmrA",
+        "pmrB",
+        "pmrC",
     ],
     "Klebsiella_pneumoniae": [
-        ("TIGECYCLINE", "acrR"),
-        ("TIGECYCLINE", "oqxR"),
-        ("TIGECYCLINE", "ramR"),
-        ("TIGECYCLINE", "rpsJ"),
-        ("CHLORAMPHENICOL/QUINOLONE/TEMOCILLIN/TIGECYCLINE", "ramR"),
-        ("CEFTAZIDIME-AVIBACTAM", "envZ"),
-        ("CEFTAZIDIME-AVIBACTAM", "ftsI"),
-        ("CEFTAZIDIME-AVIBACTAM", "lamB"),
-        ("CEFTAZIDIME-AVIBACTAM", "mdrA"),
-        ("COLISTIN", "arnC"),
-        ("COLISTIN", "crrB"),
-        ("COLISTIN", "lapB"),
-        ("COLISTIN", "lpxM"),
-        ("COLISTIN", "mgrB"),
-        ("COLISTIN", "phoP"),
-        ("COLISTIN", "phoQ"),
-        ("COLISTIN", "pmrA"),
-        ("COLISTIN", "pmrB"),
-        ("CARBAPENEM", "ompK35"),
-        ("CARBAPENEM", "ompK36"),
-        ("CEFTIBUTEN/CEFTIBUTEN-AVIBACTAM", "ftsI"),
-        ("CEFTIBUTEN/CEFTIBUTEN-AVIBACTAM", "ompK36"),
-        ("QUINOLONE", "gyrA"),
-        ("QUINOLONE", "parC"),
-        ("CEFIDEROCOL", "cirA"),
-        ("AZTREONAM/AZTREONAM-AVIBACTAM", "baeS"),
-        ("CEFTIBUTEN-AVIBACTAM", "rseA"),
+        "arnC",
+        "crrB",
+        "lapB",
+        "lpxM",
+        "mgrB",
+        "phoP",
+        "phoQ",
+        "pmrA",
+        "pmrB",
     ],
     # ---- add more organisms below ----
 }
@@ -179,28 +145,6 @@ EXCLUSION_COLISTIN: dict[str, list[str]] = {
     # ---- add more organisms below ----
 }
 
-# ===========================================================================
-# Tigecycline exclusion list
-# ===========================================================================
-EXCLUSION_TIGECYCLINE: dict[str, list[str]] = {
-    "Klebsiella_pneumoniae": [
-        # add Klebsiella_pneumoniae tigecycline exclusions here
-    ],
-    "Acinetobacter_baumannii": [
-        # add Acinetobacter_baumannii tigecycline exclusions here
-    ],
-    # ---- add more organisms below ----
-}
-
-# ===========================================================================
-# Registry -- maps upper-cased drug name -> its exclusion dict.
-# Add a new entry here whenever you create a new EXCLUSION_* dict above.
-# ===========================================================================
-EXCLUSION_REGISTRY: dict[str, dict[str, list[str]]] = {
-    "COLISTIN": EXCLUSION_COLISTIN,
-    "TIGECYCLINE": EXCLUSION_TIGECYCLINE,
-}
-
 _DISRUPTION_SUFFIXES = ("_disrupted", "_absent", "_disruption")
 
 
@@ -220,14 +164,10 @@ def normalize_symbol(symbol: str) -> str:
     return symbol
 
 
-def parse_gene_list(organism: str) -> tuple[dict[str, list[str]], list[str]]:
+def parse_gene_list(organism: str) -> list[str]:
     """
-    Build drug_to_genes and all_genes from GENE_LIST_DATA for the requested
-    organism.
-
-    Returns:
-        drug_to_genes : { "TIGECYCLINE": ["acrR", "oqxR", ...], ... }
-        all_genes     : deduplicated ordered list of all gene names
+    Return the deduplicated, ordered list of colistin-associated genes for
+    the requested organism from GENE_LIST_DATA.
     """
     entries = GENE_LIST_DATA.get(organism.strip())
     if entries is None:
@@ -237,43 +177,28 @@ def parse_gene_list(organism: str) -> tuple[dict[str, list[str]], list[str]]:
             f"        Available: {available}"
         )
 
-    drug_to_genes: dict[str, list[str]] = defaultdict(list)
     seen: set[str] = set()
-    all_genes: list[str] = []
-
-    for drug, gene in entries:
-        drug = drug.strip()
+    genes: list[str] = []
+    for gene in entries:
         gene = gene.strip()
-        if gene not in drug_to_genes[drug]:
-            drug_to_genes[drug].append(gene)
-        if gene not in seen:
+        if gene and gene not in seen:
             seen.add(gene)
-            all_genes.append(gene)
+            genes.append(gene)
+    return genes
 
-    return dict(drug_to_genes), all_genes
 
-
-def parse_exclude_list(organism: str, drug: str) -> set[str]:
+def parse_exclude_list(organism: str) -> set[str]:
     """
-    Build the exclusion set from the embedded dict for *drug*, filtered to
+    Build the colistin exclusion set from EXCLUSION_COLISTIN, filtered to
     *organism*. All three disruption suffix variants are normalised to
     _disruption.
     """
-    drug_key = drug.strip().upper()
-    if drug_key not in EXCLUSION_REGISTRY:
-        available = ", ".join(sorted(EXCLUSION_REGISTRY))
-        sys.exit(
-            f"[ERROR] Drug '{drug}' has no exclusion list.\n"
-            f"        Available drugs: {available}"
-        )
-
-    excl_dict = EXCLUSION_REGISTRY[drug_key]
-    entries = excl_dict.get(organism.strip(), [])
+    entries = EXCLUSION_COLISTIN.get(organism.strip(), [])
 
     if not entries:
         print(
-            f"[WARNING] No exclusions defined for organism '{organism}' "
-            f"under drug '{drug_key}'; no exclusions applied."
+            f"[WARNING] No colistin exclusions defined for organism "
+            f"'{organism}'; no exclusions applied."
         )
 
     return {normalize_symbol(str(e).strip()) for e in entries}
@@ -282,23 +207,12 @@ def parse_exclude_list(organism: str, drug: str) -> set[str]:
 def list_organisms() -> None:
     """Print all unique organism names found in the embedded data and exit."""
     orgs_gene = set(GENE_LIST_DATA)
-    orgs_excl: set[str] = set()
-    for excl_dict in EXCLUSION_REGISTRY.values():
-        orgs_excl.update(excl_dict)
+    orgs_excl = set(EXCLUSION_COLISTIN)
     all_orgs = sorted(orgs_gene | orgs_excl)
 
-    print("\nAvailable organisms:")
+    print("\nAvailable organisms (colistin):")
     for org in all_orgs:
         in_gene = "gene_list" if org in orgs_gene else "          "
         in_excl = "exclude_list" if org in orgs_excl else ""
         print(f"  {org:<40}  {in_gene}  {in_excl}")
-    sys.exit(0)
-
-
-def list_drugs() -> None:
-    """Print all drug names that have an embedded exclusion list and exit."""
-    print("\nAvailable drugs (exclusion lists):")
-    for drug in sorted(EXCLUSION_REGISTRY):
-        organisms = sorted(EXCLUSION_REGISTRY[drug])
-        print(f"  {drug:<20}  organisms: {', '.join(organisms) or '(none)'}")
     sys.exit(0)
