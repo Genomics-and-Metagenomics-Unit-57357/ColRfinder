@@ -42,13 +42,20 @@ per-sample resistance report produced.
 Cohort-level outputs, written to `--output_dir` once every sample has been
 processed:
  
+- **`all_samples_col_type_summary.txt`** — the main final output. One row
+  per sample: `Sample`, `Col_Type` (`ColR`/`ColS`), and `Mechanism` (a
+  de-duplicated list of every hit found, `N/A` if `ColS`). This is the
+  single file to check for a clear ColR/ColS call across a batch of
+  samples. The call incorporates flagged mgrB upstream-disruption hits
+  alongside sequence-level mutations/disruptions.
 - `all_samples_col_filtered.txt` — every sample's `col_filtered_mut.txt`
   concatenated (samples with no hits are written as a single `N/A` row).
-- `all_samples_col_type_summary.txt` — one row per sample with a `ColR`/`ColS`
-  call and a de-duplicated list of the mechanisms found.
+  Underlies the summary above; use this for the full per-hit detail
+  (coverage, coordinates, exclusion status) behind each mechanism.
 - `all_samples_mgrB_upstream_check.txt` — every sample's
   `mgrB_upstream_check.txt` concatenated (samples with no flagged hits are
-  written as a single `N/A` row).
+  written as a single `N/A` row). A standalone view of just the mgrB
+  upstream check, already folded into the two files above.
 The organism gene panel and colistin exclusion list are embedded in
 [`colrfinder/data.py`](colrfinder/data.py) -- edit that file directly to add
 organisms or exclusion entries.
