@@ -6,19 +6,16 @@
 #   1. Make sure the AMRFinderPlus curated database is present (updates it
 #      on first run if the image was built without network access, or if
 #      the mounted/cached DB is missing).
-#   2. Hand off all arguments to the `colrfinder` CLI unchanged.
+#   2. Hand off all arguments to the `ColRfinder` CLI unchanged.
 #
 # This script is not required outside Docker -- if you installed colrfinder
-# with `pip install .` (or use ./bin/colrfinder from a repo checkout) you can
+# with `pip install .` (or use ./bin/ColRfinder from a repo checkout) you can
 # call the CLI directly and skip this wrapper.
 
 set -euo pipefail
 
-# amrfinder_update installs into $CONDA_PREFIX/share/amrfinderplus_db by
-# default when no -d is given; `amrfinder --database_version` can also be
-# used to check what's currently installed. We only try to update if a
-# database directory truly can't be found, to avoid unnecessary network
-# calls (and failures) on every container start.
+# Only try to update when the database truly can't be read, to avoid
+# unnecessary network calls (and failures) on every container start.
 if ! amrfinder --list_organisms >/dev/null 2>&1; then
     echo "[wrapper.sh] AMRFinderPlus database not found or unreadable -- attempting update..." >&2
     if ! amrfinder_update; then
@@ -28,6 +25,6 @@ if ! amrfinder --list_organisms >/dev/null 2>&1; then
     fi
 fi
 
-# Convenience: `docker run colrfinder:latest --help` and `--list` / `--list_drugs`
-# work with zero other setup, since they don't touch --input_dir/--output_dir.
+# `docker run colrfinder:latest --help` and `--list` work with zero other
+# setup, since they don't touch --input_dir/--output_dir.
 exec ColRfinder "$@"
