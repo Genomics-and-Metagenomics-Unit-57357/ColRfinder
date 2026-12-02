@@ -5,12 +5,10 @@ ColRfinder is a colistin-resistance analysis pipeline built on top of
 (and, for long-read assemblies, an ISfinder BLAST search) directly on a
 directory of FASTA assemblies, then processes the results into per-sample
 and cohort-level colistin resistance reports, including a dedicated check
-for upstream disruption of `mgrB` that a purely sequence-level check would
+for `mgrB` promoter that a purely sequence-level check would
 miss.
  
 ## Installation
-
-Requirements: Python 3.10 or newer with `pandas`, [AMRFinderPlus](https://github.com/ncbi/amr) (`amrfinder`) and [BLAST+](https://blast.ncbi.nlm.nih.gov/) (`blastn`, `makeblastdb`) on your `PATH`.
 
 ```bash
 git clone https://github.com/Genomics-and-Metagenomics-Unit-57357/ColRfinder.git
@@ -19,8 +17,6 @@ chmod +x bin/ColRfinder
 sudo ln -s "$(pwd)/bin/ColRfinder" /usr/local/bin/ColRfinder
 cd ~ && ColRfinder --help
 ```
-
-You can also run `pip install .` from the repository root, or use [Docker](#docker).
 
 ## Usage
 
@@ -32,7 +28,7 @@ ColRfinder \
     --output_dir results/
 ```
 
-`--input_dir` is a folder of assemblies (`.fasta`, `.fa` or `.fna`). The file name without the extension is used as the sample name. Run `ColRfinder --list` to see the available organisms.
+`--input_dir` is a folder of assemblies (`.fasta`, `.fa` or `.fna`). The file name without the extension is used as the sample name.
 
 ### Reusing earlier output
 
