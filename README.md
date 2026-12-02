@@ -105,3 +105,20 @@ Other files in `--output_dir`:
 | `exclusion_list_used.txt`, `cols_list_used.txt` | The lists applied in this run. |
 | `<sample>/` | Per-sample tables. |
 | `annotation/` | AMRFinderPlus output, when it was run. |
+
+## Docker
+
+```bash
+docker build -t colrfinder:latest .
+
+docker run --rm \
+    -v "$PWD/assemblies:/data/input" \
+    -v "$PWD/results:/data/output" \
+    colrfinder:latest \
+    --input_dir /data/input \
+    --output_dir /data/output \
+    --organism Klebsiella_pneumoniae \
+    --amrfinder_organism Klebsiella
+```
+
+The image includes AMRFinderPlus, BLAST+ and ISfinder. For `--gfa_dir`, mount the graphs (`-v "$PWD/graphs:/data/gfa"`) and use `--gfa_dir /data/gfa`.
